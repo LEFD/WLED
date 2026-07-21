@@ -1,34 +1,61 @@
-# Analog Clock (2D matrix)
+# Analog Clock (2D effect)
 
-An analog clock **face** drawn as an overlay on a 2D matrix — designed for a
-64×64 HUB75 panel, but it works on any square-ish 2D matrix WLED supports.
+A 2D analog clock face, provided as a custom **WLED effect** named `Analog Clock`.
+Designed for a 64×64 HUB75 panel, but it adapts to any 2D segment.
 
 Unlike the ring-based `Analog_Clock` usermod (which lights individual LEDs on a
-60-LED ring), this usermod renders a proper clock face with anti-aliased hands
-and an outer ring directly onto the matrix.
+60-LED ring), this renders a proper clock face with anti-aliased hands, an outer
+ring and twelve 5-minute indicators.
 
-![layout](https://kno.wled.ge) <!-- replace with a photo of your panel if contributing -->
+Because it is a real effect rather than an overlay, it participates in **presets,
+playlists, segments, palettes, transitions and brightness** like any built-in
+effect. The usermod in this folder exists only to register the effect via
+`strip.addEffect()`.
 
-## Features
+## Controls
 
-- Outer ring, twelve **5-minute indicators**, and **hour / minute / second**
-  hands — each with an independently configurable color.
-- **Hideable seconds** (`Show seconds`), with an optional smooth sweep instead
-  of a per-second tick (`Smooth second hand`).
-- **Blank background** option: clear the matrix so the clock shows on black
-  (default), or turn it off to paint the clock on top of the running effect.
-- Anti-aliased rendering (signed-distance-field coverage) so hands and ring
-  look clean on a low-resolution panel.
+Select the **Analog Clock** effect, then:
 
-The clock is centered on the matrix and its radius is derived from the smaller
-of the width/height, so it stays circular on non-square panels too.
+| Control | Default | Description |
+| --- | --- | --- |
+| Ring (slider 2) | 64 | Brightness of the outer ring — **set to 0 to hide it** |
+| Ticks (slider 3) | 255 | Brightness of the twelve 5-minute indicators — set to 0 to hide them |
+| Hand width (slider 4) | 128 | Thickness of all three hands (128 = 1.0×, range 0.4×–1.6×) |
+| Size (slider 5) | 31 | Scales the face from 40% to 100% of the segment |
+| Seconds | on | Show/hide the second hand |
+| Smooth sweep | off | Sweep the second hand instead of ticking once per second |
+| Color 1 — *Hour* | — | Hour hand color |
+| Color 2 — *Minute* | — | Minute hand color |
+| Color 3 — *Second* | — | Second hand color |
+| Palette | Default | Colors the outer ring and the tick marks |
+
+### Colors
+
+A segment has only three color slots, so they are assigned to the three hands.
+The **ring and tick marks take their color from the palette**, sampled by angle —
+so a gradient palette wraps a gradient around the dial. With the **Default**
+palette there is no gradient to sample, so the ring and ticks fall back to
+white, giving the classic white-on-black clock face.
+
+WLED's stock segment colors leave slots 2 and 3 black, which would make the
+minute and second hands invisible. Any hand whose color is black therefore falls
+back to a sensible default (hour `00A0FF`, minute `00FF60`, second `FF2020`).
+Use the **Seconds** checkbox to hide the second hand rather than setting its
+color to black.
+
+### Layering over another effect
+
+The effect fills its own segment with black. To put the clock on top of an
+animation, run the animation on one segment and the clock on a second,
+overlapping segment, then set the clock segment's **blend mode** (e.g. `add` or
+`lighten`).
 
 ## Requirements
 
-- A **2D matrix** configuration (LED Preferences → 2D setup). On a 1D strip the
-  usermod stays inactive.
+- A **2D matrix** configuration (LED Preferences → 2D setup) and a 2D segment.
+  On a 1D strip the effect falls back to a solid fill.
 - A valid **local time** (configure NTP / time zone in Time & Macros settings).
-  Until time is synced the clock shows 00:00.
+  Until time is synced the clock reads 00:00.
 
 ## Installation
 
@@ -57,29 +84,13 @@ npm ci && npm run build
 pio run -e esp32dev_hub75
 ```
 
-## Settings
+## Implementation notes
 
-All settings live under **Config → Usermod Settings → Analog Clock Matrix**:
-
-| Setting | Default | Description |
-|---|---|---|
-| Overlay enabled | off | Master on/off for the clock overlay |
-| Blank background | on | Clear the matrix to black before drawing the clock |
-| Outer ring | on | Draw the outer ring |
-| Outer ring color (RRGGBB) | `303030` | Ring color, hex |
-| 5-minute indicators | on | Draw the twelve tick marks on the ring |
-| 5-minute indicator color (RRGGBB) | `FFFFFF` | Tick color, hex (also used for the centre hub) |
-| Hour hand color (RRGGBB) | `00A0FF` | Hour hand color, hex |
-| Minute hand color (RRGGBB) | `00FF60` | Minute hand color, hex |
-| Show seconds | on | Draw the second hand |
-| Smooth second hand | off | Sweep the second hand instead of ticking |
-| Second hand color (RRGGBB) | `FF2020` | Second hand color, hex |
-
-Colors are entered as 6-digit `RRGGBB` hex values (no leading `#`).
-
-## Notes
-
-- When **Blank background** is off, the hands are alpha-blended over whatever
-  effect is running, so you can layer the clock on top of an animation.
-- The overlay refreshes a few times per second (faster when the smooth second
-  hand is enabled) via `strip.trigger()`; when disabled it does nothing.
+- Rendering is anti-aliased using a signed distance field (coverage from the
+  distance to the ideal geometry), so hands rotate smoothly on a coarse panel.
+- The smooth sweep anchors its sub-second fraction to the moment
+  `second(localTime)` changes. `localTime` is refreshed only once per second and
+  lags toki's live millisecond counter, so mixing the two clocks made the hand
+  jump backwards at each second boundary.
+- All per-frame state fits in `SEGENV.aux0` (last second) and `SEGENV.step`
+  (anchor timestamp), so the effect performs **no heap allocation**.
