@@ -43,7 +43,8 @@ static void clockBlendPixel(int x, int y, uint32_t col, uint8_t cov) {
   if ((unsigned)x >= (unsigned)SEG_W || (unsigned)y >= (unsigned)SEG_H) return;
   // Hard-edge mode: snap coverage at the 50% mark so every pixel is either
   // fully lit or untouched, giving a crisp, deliberately pixelated dial.
-  // Peak coverage of a stroke is (halfWidth + 0.5), so strokes never vanish.
+  // Strokes are widened to at least half a pixel first (see clockThickSegment)
+  // so that the threshold can never break them up.
   if (SEGMENT.check3) cov = (cov < 128) ? 0 : 255;
   if (cov == 0) return;
   SEGMENT.blendPixelColorXY(x, y, col, cov);
@@ -68,6 +69,20 @@ static void clockThickSegment(float x0, float y0, float x1, float y1, uint32_t c
   const float dx = x1 - x0;
   const float dy = y1 - y0;
   const float len2 = dx * dx + dy * dy;
+
+  // Minimum width guarantee for hard-edge mode.
+  // Stepping along a line's major axis, the nearest pixel centre is at most 0.5
+  // away perpendicularly, so a stroke's best coverage at that pixel is only
+  // (edge - 0.5) == halfWidth -- not halfWidth + 0.5, which would need a pixel
+  // centre sitting exactly on the line. Anything thinner than half a pixel
+  // therefore falls under the 50% threshold and the stroke breaks up: dashed, or
+  // gone entirely at 12 and 3 o'clock where it runs exactly between two pixel
+  // rows (cx == cy == 31.5 on a 64px segment). Widening to 0.5 puts the worst
+  // case back at exactly 50%, so every step lights at least one pixel and the
+  // stroke stays connected. Anti-aliased mode is unaffected -- it renders thin
+  // strokes faithfully, just faint.
+  if (SEGMENT.check3 && halfWidth < 0.5f) halfWidth = 0.5f;
+
   const float edge = halfWidth + 0.5f; // coverage reaches 0 half a pixel past the edge
 
   // bounding box of the affected pixels, clamped to the segment
@@ -93,7 +108,9 @@ static void clockThickSegment(float x0, float y0, float x1, float y1, uint32_t c
       float cov = edge - dist;
       if (cov <= 0.0f) continue;
       if (cov > 1.0f) cov = 1.0f;
-      clockBlendPixel(x, y, col, (uint8_t)(cov * 255.0f));
+      // round rather than truncate: the guaranteed worst case is exactly 0.5
+      // coverage, and 0.5*255 == 127.5 would truncate to 127 and fail the test
+      clockBlendPixel(x, y, col, (uint8_t)(cov * 255.0f + 0.5f));
     }
   }
 }
@@ -122,7 +139,7 @@ static void clockRing(float cx, float cy, float r, uint8_t bri) {
       // Negative angles cast to uint8_t wrap to the upper half, giving a
       // continuous sweep all the way around.
       const uint8_t idx = (uint8_t)(int)(atan2_t(ddx, -ddy) * (128.0f / 3.14159265f));
-      clockBlendPixel(x, y, clockFaceColor(idx, bri), (uint8_t)(cov * 255.0f));
+      clockBlendPixel(x, y, clockFaceColor(idx, bri), (uint8_t)(cov * 255.0f + 0.5f));
     }
   }
 }

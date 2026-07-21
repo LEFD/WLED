@@ -24,7 +24,7 @@ Select the **Analog Clock** effect, then:
 | Size (slider 5) | 31 | Scales the face from 40% to 100% of the segment |
 | Seconds | on | Show/hide the second hand |
 | Smooth sweep | off | Sweep the second hand and let the minute hand creep with it. When off, the whole dial ticks in whole steps like a quartz movement |
-| Hard edges | off | Disable anti-aliasing for a crisp, deliberately pixelated dial |
+| Hard edges | off | Disable anti-aliasing for a crisp, deliberately pixelated dial. Strokes are widened to a minimum of one pixel so hands cannot break up (see below) |
 | Color 1 — *Hour* | — | Hour hand color |
 | Color 2 — *Minute* | — | Minute hand color |
 | Color 3 — *Second* | — | Second hand color |
@@ -95,3 +95,12 @@ pio run -e esp32dev_hub75
   jump backwards at each second boundary.
 - All per-frame state fits in `SEGENV.aux0` (last second) and `SEGENV.step`
   (anchor timestamp), so the effect performs **no heap allocation**.
+- **Hard edges and thin hands.** Hard-edge mode thresholds pixel coverage at
+  50%. Stepping along a line, the nearest pixel centre can be half a pixel away
+  perpendicularly, so a stroke's best coverage there is only its half-width —
+  meaning strokes thinner than half a pixel drop below the threshold and break
+  up, or vanish at 12 and 3 o'clock where the hand runs exactly between two
+  pixel rows. Hard-edge mode therefore widens strokes to a half-width of 0.5,
+  which guarantees at least one lit pixel per step. A consequence is that the
+  Hand width slider has no visible effect below that floor when hard edges are
+  on — you cannot draw thinner than one pixel without anti-aliasing.
