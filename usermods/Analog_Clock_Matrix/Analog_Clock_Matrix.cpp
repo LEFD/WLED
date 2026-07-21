@@ -12,12 +12,14 @@
  * transitions and brightness like any built-in effect.
  *
  * Controls (see the metadata string at the bottom of this section):
- *   Ring / Ticks  - brightness of the outer ring and the twelve 5-minute marks;
- *                   set either to 0 to hide that part of the dial
+ *   Ring opacity  - opacity of the outer ring; 0 hides it
+ *   Ticks opacity - opacity of the twelve 5-minute marks; 0 hides them
  *   Hand width    - thickness of all three hands
  *   Size          - scales the face from 40% to 100% of the segment
  *   Seconds       - show/hide the second hand
- *   Smooth sweep  - sweep the second hand instead of ticking once per second
+ *   Smooth sweep  - sweep the second hand and let the minute hand creep with it;
+ *                   when off the whole dial ticks in whole steps
+ *   Hard edges    - disable anti-aliasing for a crisp, pixelated dial
  *   Colours       - slot 1/2/3 are the hour, minute and second hands
  *   Palette       - colours the ring and tick marks (see clockFaceColor())
  *
@@ -39,6 +41,10 @@ static constexpr float CLOCK_TWO_PI = 6.283185307f;
 // Out-of-bounds writes are dropped (negative values wrap to a large unsigned).
 static void clockBlendPixel(int x, int y, uint32_t col, uint8_t cov) {
   if ((unsigned)x >= (unsigned)SEG_W || (unsigned)y >= (unsigned)SEG_H) return;
+  // Hard-edge mode: snap coverage at the 50% mark so every pixel is either
+  // fully lit or untouched, giving a crisp, deliberately pixelated dial.
+  // Peak coverage of a stroke is (halfWidth + 0.5), so strokes never vanish.
+  if (SEGMENT.check3) cov = (cov < 128) ? 0 : 255;
   if (cov == 0) return;
   SEGMENT.blendPixelColorXY(x, y, col, cov);
 }
@@ -160,14 +166,19 @@ static void mode_analog_clock(void) {
     SEGENV.aux0 = (uint16_t)s;
     SEGENV.step = strip.now;
   }
+  const bool smooth = SEGMENT.check2;
   float sub = 0.0f; // sub-second fraction for the smooth sweep
-  if (SEGMENT.check1 && SEGMENT.check2) {
+  if (SEGMENT.check1 && smooth) {
     uint32_t elapsed = strip.now - SEGENV.step;
     if (elapsed > 999) elapsed = 999; // hold at the top until the second ticks over
     sub = elapsed * 0.001f;
   }
-  const float fSec  = (s + sub) / 60.0f;
-  const float fMin  = (m + s / 60.0f) / 60.0f;
+  const float fSec = (s + sub) / 60.0f;
+  // Ticking mode advances the minute hand in whole-minute steps, like a quartz
+  // movement, so the whole dial ticks together. Smooth mode lets it creep with
+  // the seconds. The hour hand always advances gradually with the minutes --
+  // snapping it to whole hours would still read 3:00 at 3:59.
+  const float fMin  = (m + (smooth ? s / 60.0f : 0.0f)) / 60.0f;
   const float fHour = (h + m / 60.0f) / 12.0f;
 
   SEGMENT.fill(BLACK);
@@ -217,7 +228,7 @@ static void mode_analog_clock(void) {
   clockThickSegment(cx, cy, cx, cy, clockFaceColor(0, 255), 1.6f * wScale);
 }
 static const char _data_FX_MODE_ANALOG_CLOCK[] PROGMEM =
-  "Analog Clock@,Ring,Ticks,Hand width,Size,Seconds,Smooth sweep;Hour,Minute,Second;!;2;ix=64,c1=255,c2=128,c3=31,o1=1";
+  "Analog Clock@,Ring opacity,Ticks opacity,Hand width,Size,Seconds,Smooth sweep,Hard edges;Hour,Minute,Second;!;2;ix=64,c1=255,c2=128,c3=31,o1=1";
 
 
 // Usermod shim: its only job is to register the effect above.

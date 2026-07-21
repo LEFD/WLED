@@ -18,12 +18,13 @@ Select the **Analog Clock** effect, then:
 
 | Control | Default | Description |
 | --- | --- | --- |
-| Ring (slider 2) | 64 | Brightness of the outer ring — **set to 0 to hide it** |
-| Ticks (slider 3) | 255 | Brightness of the twelve 5-minute indicators — set to 0 to hide them |
+| Ring opacity (slider 2) | 64 | Opacity of the outer ring — **set to 0 to hide it** |
+| Ticks opacity (slider 3) | 255 | Opacity of the twelve 5-minute indicators — set to 0 to hide them |
 | Hand width (slider 4) | 128 | Thickness of all three hands (128 = 1.0×, range 0.4×–1.6×) |
 | Size (slider 5) | 31 | Scales the face from 40% to 100% of the segment |
 | Seconds | on | Show/hide the second hand |
-| Smooth sweep | off | Sweep the second hand instead of ticking once per second |
+| Smooth sweep | off | Sweep the second hand and let the minute hand creep with it. When off, the whole dial ticks in whole steps like a quartz movement |
+| Hard edges | off | Disable anti-aliasing for a crisp, deliberately pixelated dial |
 | Color 1 — *Hour* | — | Hour hand color |
 | Color 2 — *Minute* | — | Minute hand color |
 | Color 3 — *Second* | — | Second hand color |
