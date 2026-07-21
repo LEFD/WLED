@@ -44,6 +44,8 @@ class AnalogClockMatrixUsermod : public Usermod {
     uint32_t lastDraw = 0;
     float    cx = 0.0f;   // clock centre, matrix pixel coordinates
     float    cy = 0.0f;
+    int      lastSecond    = -1;  // last displayed second, for smooth-sweep anchoring
+    uint32_t secondStartMs = 0;   // millis() when the displayed second last changed
 
     static const char _name[];
 
@@ -198,8 +200,23 @@ class AnalogClockMatrixUsermod : public Usermod {
       const int s = second(localTime);
       const int m = minute(localTime);
       const int h = hour(localTime) % 12;
+
+      // Anchor the sub-second fraction to the moment the *displayed* second
+      // changes. localTime is refreshed only once per second and lags toki's
+      // live millisecond counter by up to one loop iteration, so mixing the two
+      // (whole second from localTime, fraction from toki.ms) made the smooth
+      // hand jump backwards at the second boundary. Deriving the fraction from
+      // the same event that advances `s` keeps (s + sub) monotonic.
+      if (s != lastSecond) {
+        lastSecond    = s;
+        secondStartMs = millis();
+      }
       float sub = 0.0f; // sub-second fraction for a smooth sweep
-      if (secondsEnabled && smoothSeconds) sub = (toki.getTime().ms % 1000) / 1000.0f;
+      if (secondsEnabled && smoothSeconds) {
+        uint32_t elapsed = millis() - secondStartMs;
+        if (elapsed > 999) elapsed = 999; // hold at the top until the second ticks over
+        sub = elapsed * 0.001f;
+      }
       const float fSec  = (s + sub) / 60.0f;
       const float fMin  = (m + s / 60.0f) / 60.0f;
       const float fHour = (h + m / 60.0f) / 12.0f;
