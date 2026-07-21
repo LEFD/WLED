@@ -38,6 +38,9 @@ so a gradient palette wraps a gradient around the dial. With the **Default**
 palette there is no gradient to sample, so the ring and ticks fall back to
 white, giving the classic white-on-black clock face.
 
+The centre hub takes the color of the **topmost hand** — the second hand when
+seconds are shown, otherwise the minute hand.
+
 WLED's stock segment colors leave slots 2 and 3 black, which would make the
 minute and second hands invisible. Any hand whose color is black therefore falls
 back to a sensible default (hour `00A0FF`, minute `00FF60`, second `FF2020`).

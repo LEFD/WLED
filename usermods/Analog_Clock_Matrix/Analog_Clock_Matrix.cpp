@@ -269,7 +269,9 @@ static void mode_analog_clock(void) {
   }
 
   // --- centre hub, drawn last to tidy up the pivot point ---
-  clockDisc(cx, cy, 1.6f * wScale, clockFaceColor(0, 255));
+  // It takes the colour of the topmost hand, i.e. whichever hand was painted
+  // last: the second hand when it is shown, otherwise the minute hand.
+  clockDisc(cx, cy, 1.6f * wScale, SEGMENT.check1 ? secondCol : minuteCol);
 }
 static const char _data_FX_MODE_ANALOG_CLOCK[] PROGMEM =
   "Analog Clock@,Ring opacity,Ticks opacity,Hand width,Size,Seconds,Smooth sweep,Hard edges;Hour,Minute,Second;!;2;ix=64,c1=255,c2=128,c3=31,o1=1";
