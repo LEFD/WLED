@@ -59,10 +59,14 @@ static uint32_t clockFaceColor(uint8_t idx, uint8_t bri) {
   return SEGMENT.color_from_palette(idx, false, true, 255, bri);
 }
 
-// Draw an anti-aliased, round-capped line of total width ~2*halfWidth.
-// Endpoints are floating point so hands land between pixels smoothly. For each
-// candidate pixel we take its distance to the line segment and turn that into
-// coverage, fading out over the outermost half pixel.
+// Draw an anti-aliased line of total width ~2*halfWidth. Endpoints are floating
+// point so hands land between pixels smoothly.
+//
+// Ends are flat (butt caps): coverage is taken as the smaller of the across-width
+// and along-length coverages, which draws a rectangle and anti-aliases all
+// four edges. A zero-length segment has no axis to build a rectangle from, so it
+// falls back to the radial (capsule) metric and renders as a disc -- see
+// clockDisc(), used for the centre hub, which would otherwise come out square.
 static void clockThickSegment(float x0, float y0, float x1, float y1, uint32_t col, float halfWidth) {
   const int cols = SEG_W;
   const int rows = SEG_H;
@@ -93,19 +97,30 @@ static void clockThickSegment(float x0, float y0, float x1, float y1, uint32_t c
   if (minX < 0) minX = 0; if (maxX > cols - 1) maxX = cols - 1;
   if (minY < 0) minY = 0; if (maxY > rows - 1) maxY = rows - 1;
 
+  // Axis, centre and half-length of the stroke, for the rectangle metric below.
+  const float len     = sqrtf(len2);
+  const float invLen  = (len > 0.0f) ? 1.0f / len : 0.0f;
+  const float ux      = dx * invLen, uy = dy * invLen; // unit vector along the stroke
+  const float halfLen = len * 0.5f;
+  const float mx      = (x0 + x1) * 0.5f, my = (y0 + y1) * 0.5f;
+
   for (int y = minY; y <= maxY; y++) {
     for (int x = minX; x <= maxX; x++) {
-      // project the pixel centre onto the segment, clamped to its extent
-      float t = 0.0f;
-      if (len2 > 0.0f) {
-        t = ((x - x0) * dx + (y - y0) * dy) / len2;
-        if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
+      float cov;
+      if (len == 0.0f) {
+        // degenerate stroke: radial distance from the single point -> disc
+        const float ddx = x - x0, ddy = y - y0;
+        cov = edge - sqrtf(ddx * ddx + ddy * ddy);
+      } else {
+        // rectangle: independent coverage across the width and along the length.
+        // min() of the two anti-aliases the long edges and the flat ends alike.
+        const float rx = x - mx, ry = y - my;
+        const float perp  = fabsf(rx * -uy + ry * ux); // distance from the axis
+        const float along = fabsf(rx *  ux + ry * uy); // distance from the midpoint
+        const float covPerp  = edge - perp;
+        const float covAlong = (halfLen + 0.5f) - along;
+        cov = covPerp < covAlong ? covPerp : covAlong;
       }
-      const float px = x0 + t * dx;
-      const float py = y0 + t * dy;
-      const float ddx = x - px, ddy = y - py;
-      const float dist = sqrtf(ddx * ddx + ddy * ddy);
-      float cov = edge - dist;
       if (cov <= 0.0f) continue;
       if (cov > 1.0f) cov = 1.0f;
       // round rather than truncate: the guaranteed worst case is exactly 0.5
@@ -113,6 +128,12 @@ static void clockThickSegment(float x0, float y0, float x1, float y1, uint32_t c
       clockBlendPixel(x, y, col, (uint8_t)(cov * 255.0f + 0.5f));
     }
   }
+}
+
+// Filled anti-aliased disc. A degenerate (zero-length) stroke uses the radial
+// metric, so this stays round while ordinary strokes have flat ends.
+static inline void clockDisc(float cx, float cy, float radius, uint32_t col) {
+  clockThickSegment(cx, cy, cx, cy, col, radius);
 }
 
 // Draw the anti-aliased outer ring, colouring each pixel by its angle so a
@@ -163,7 +184,12 @@ static void mode_analog_clock(void) {
   // --- geometry ---
   const float cx = (cols - 1) * 0.5f;
   const float cy = (rows - 1) * 0.5f;
-  const float maxR = (float)(cols < rows ? cols : rows) * 0.5f - 1.0f; // 1px margin
+  // Outer radius. A 0.5 margin puts the ring centre line exactly on the outermost
+  // pixel row/column at 12/3/6/9 o'clock (cx == 31.5 and pixel 63 sit 31.5 apart
+  // on a 64px segment), which is the largest circle that still renders at full
+  // brightness. A full extra pixel would push the centre line half a pixel off
+  // panel there, leaving the ring visibly dimmer at the four cardinal points.
+  const float maxR = (float)(cols < rows ? cols : rows) * 0.5f - 0.5f;
   // Size slider (custom3 is a 5-bit control, 0-31) scales the face 40%..100%
   const float R = maxR * (0.4f + (SEGMENT.custom3 / 31.0f) * 0.6f);
 
@@ -209,13 +235,14 @@ static void mode_analog_clock(void) {
   // --- twelve 5-minute indicators: short radial ticks on the ring ---
   if (tickBri) {
     const float tickLen = R * 0.16f + 1.0f; // ~6px on a full-size 64px face
+    const float tickHalf = 0.94f; // ~1.9px wide marks, tuned by eye on a 64x64 panel
     for (int k = 0; k < 12; k++) {
       const float a  = (k / 12.0f) * CLOCK_TWO_PI;
       const float ux = sin_t(a), uy = -cos_t(a);
       const uint8_t idx = (uint8_t)((k * 256) / 12); // match the ring's angle mapping
       clockThickSegment(cx + ux * (R - tickLen), cy + uy * (R - tickLen),
                         cx + ux * R,             cy + uy * R,
-                        clockFaceColor(idx, tickBri), 0.6f);
+                        clockFaceColor(idx, tickBri), tickHalf);
     }
   }
 
@@ -242,7 +269,7 @@ static void mode_analog_clock(void) {
   }
 
   // --- centre hub, drawn last to tidy up the pivot point ---
-  clockThickSegment(cx, cy, cx, cy, clockFaceColor(0, 255), 1.6f * wScale);
+  clockDisc(cx, cy, 1.6f * wScale, clockFaceColor(0, 255));
 }
 static const char _data_FX_MODE_ANALOG_CLOCK[] PROGMEM =
   "Analog Clock@,Ring opacity,Ticks opacity,Hand width,Size,Seconds,Smooth sweep,Hard edges;Hour,Minute,Second;!;2;ix=64,c1=255,c2=128,c3=31,o1=1";
