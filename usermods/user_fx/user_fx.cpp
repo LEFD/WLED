@@ -1306,6 +1306,74 @@ static void mode_random_pixel(void) {
 static const char _data_FX_MODE_RANDOM_PIXEL[] PROGMEM = "Random Pixel@Fade speed,Pause length;!,!;!";
 
 
+/*
+ * Random Pixels: a later (2024-02-29), more developed take on the same idea as Random Pixel above,
+ * recovered from an uncommitted stash ("colortwinkles modified"). Adapted from WLED's own
+ * mode_colortwinkle(): each LED gets 2 state bits packed into SEGENV.data - fading up and fading down,
+ * tracked independently - so several pixels can be mid-fade at once, unlike Random Pixel's
+ * one-at-a-time triangle wave. The real difference from colortwinkle itself: here a pixel that finishes
+ * fading up HOLDS at full brightness (no bits set) until the spawn loop happens to pick it again and
+ * explicitly starts its fade-down, rather than fading back down automatically next frame.
+ * First slider (Fade speed) controls fade rate (also scales with strip brightness, matching
+ * colortwinkle). Second slider (Spawn speed) controls how often pixels start fading up or down.
+ */
+static void mode_random_pixels(void) {
+  unsigned dataSize = (SEGLEN + 3) >> 2; // 2 bits per LED: fading-up flag + fading-down flag
+  if (!SEGENV.allocateData(dataSize)) FX_FALLBACK_STATIC;
+
+  if (strip.now - SEGENV.step < FRAMETIME_FIXED) return; // limit update rate, like colortwinkle
+  SEGENV.step = strip.now;
+
+  uint8_t fadeUpAmount   = strip.getBrightness() > 28 ? 8 + (SEGMENT.speed >> 2) : 68 - strip.getBrightness();
+  uint8_t fadeDownAmount = strip.getBrightness() > 28 ? 8 + (SEGMENT.speed >> 3) : 68 - strip.getBrightness();
+
+  for (unsigned i = 0; i < SEGLEN; i++) {
+    CRGBW cur = SEGMENT.getPixelColor(i);
+    unsigned index = i >> 2;
+    uint8_t bitNum = (i & 0x03) * 2;
+    bool isFadeUp   = bitRead(SEGENV.data[index], bitNum);
+    bool isFadeDown = bitRead(SEGENV.data[index], bitNum + 1);
+
+    if (isFadeUp) {
+      CRGBW incrementalColor = color_fade(cur, fadeUpAmount, true);
+      CRGBW col = color_add(cur, incrementalColor);
+      if (col.r == 255 || col.g == 255 || col.b == 255) {
+        bitWrite(SEGENV.data[index], bitNum, false); // done fading up, now holds at full brightness
+      }
+      if (col == cur) col = color_add(col, col); // fix "stuck" pixels
+      SEGMENT.setPixelColor(i, col);
+    } else if (isFadeDown) {
+      CRGBW col = color_fade(cur, 255 - fadeDownAmount, false);
+      SEGMENT.setPixelColor(i, col);
+      if (col == 0) bitWrite(SEGENV.data[index], bitNum + 1, false); // done fading down
+    }
+    // else: pixel is either off, or holding steady at full brightness - left untouched
+  }
+
+  for (unsigned j = 0; j <= SEGLEN / 50; j++) {
+    if (hw_random8() > SEGMENT.intensity) continue;
+    for (unsigned attempt = 0; attempt < 5; attempt++) { // try a few times to find a candidate pixel
+      unsigned i = hw_random16(SEGLEN);
+      unsigned index = i >> 2;
+      uint8_t bitNum = (i & 0x03) * 2;
+      bool inTransition = SEGENV.data[index] & (0x03 << bitNum);
+      if (inTransition) continue;
+
+      if (SEGMENT.getPixelColor(i) == 0) {
+        bitWrite(SEGENV.data[index], bitNum, true); // start fading up
+        SEGMENT.setPixelColor(i, ColorFromPalette(SEGPALETTE, hw_random8(), gamma8inv(64), NOBLEND));
+      } else {
+        CRGBW col = color_fade(SEGMENT.getPixelColor(i), 255 - fadeDownAmount, false);
+        SEGMENT.setPixelColor(i, col);
+        bitWrite(SEGENV.data[index], bitNum + 1, true); // start fading down
+      }
+      break;
+    }
+  }
+}
+static const char _data_FX_MODE_RANDOM_PIXELS[] PROGMEM = "Random Pixels@Fade speed,Spawn speed;;!;;m12=0";
+
+
 /////////////////////
 //  UserMod Class  //
 /////////////////////
@@ -1321,6 +1389,7 @@ class UserFxUsermod : public Usermod {
     strip.addEffect(255, &mode_ants, _data_FX_MODE_ANTS);
     strip.addEffect(255, &mode_morsecode, _data_FX_MODE_MORSECODE);
     strip.addEffect(255, &mode_random_pixel, _data_FX_MODE_RANDOM_PIXEL);
+    strip.addEffect(255, &mode_random_pixels, _data_FX_MODE_RANDOM_PIXELS);
 
     ////////////////////////////////////////
     //  add your effect function(s) here  //
