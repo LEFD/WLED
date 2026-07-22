@@ -1257,67 +1257,91 @@ static void mode_morsecode(void) {
 }
 static const char _data_FX_MODE_MORSECODE[] PROGMEM = "Morse Code@Speed,,,,Color mode,Color by Word,Punctuation,EndOfMessage;;!;1;sx=192,c3=8,o1=1,o2=1";
 
-
 /*
- * Random Pixel: picks a random unlit pixel, fades it in, holds, fades it back out, then pauses and repeats.
- * Recreated from an original 2021 sketch that patched core FX.cpp/FX.h directly and only partly worked;
- * the three hardcoded color variants (solid/rainbow/palette) it had are replaced by one call to
- * SEGMENT.color_from_palette(), since the palette picker already covers all three.
- * SEGENV.aux0: index of the pixel currently animating
- * SEGENV.aux1: fade progress 0-510 (0->255 fade in, 255->510 fade out); bit 0x8000 marks the pause between pixels
- * SEGENV.step: timestamp the current pause phase started, so pausing is independent of frame rate
- * Speed slider:     fade speed
- * Intensity slider: pause length between pixels
+ * Color Drift
+ * Toggles one random pixel at a time. Lit pixels accumulate while the palette position advances,
+ * leaving a scattered record of the colors drifted through, so the whole device slowly changes color.
+ * data[0..3]: 32-bit palette-position accumulator (palette index = acc >> 16). The advance per fade-on
+ *             is divided by SEGLEN so the on-device spread of colors is the same at any segment size.
+ * aux0: pixel being toggled, aux1: fade steps left (0 = idle, bit 0x8000 = fading on)
+ * step: strip.now at the last state change, paces both the fade and the pause
+ *
+ * "Color change speed" slider (SEGMENT.intensity) is quadratic; resulting spread (palette steps visible
+ * across the device at once) is constant regardless of segment size:
+ *   0            -> color held
+ *   40 (default) -> ~12 steps  (one color band, slowly drifting)
+ *   64           -> ~32 steps  (gradient of related colors)
+ *   128          -> ~half the palette scattered
+ *   255          -> ~2 palette cycles (confetti)
  */
-static void mode_random_pixel(void) {
+static void mode_color_drift(void)
+{
   if (SEGLEN < 1) FX_FALLBACK_STATIC;
+  if (!SEGENV.allocateData(sizeof(uint32_t)))
+    FX_FALLBACK_STATIC;
+  uint32_t &acc = *reinterpret_cast<uint32_t*>(SEGENV.data);
 
-  const unsigned fadeStep = 8 + (SEGMENT.speed >> 2);                 // higher speed = bigger steps = faster fade
-  const unsigned pauseMs  = 40 + ((255 - SEGMENT.intensity) << 3);    // higher intensity = shorter pause
+  constexpr unsigned fadeCycles = 12;
+  static const uint8_t fadeStepsOn[fadeCycles] = {255, 96, 96, 96, 64, 64, 32, 32, 16, 16, 16, 16};
+  static const uint8_t fadeStepsOff[fadeCycles] = {255, 96, 96, 96, 96, 96, 64, 64, 64, 64, 64, 64};
+
+  const unsigned pauseMs = (255 - SEGMENT.speed) * 4;      // 0..1020ms between pixels
+  const unsigned fadeStepMs = (255 - SEGMENT.custom1) / 8; // 0..31ms per fade step
 
   if (SEGENV.call == 0) {
-    SEGENV.aux0 = hw_random16(SEGLEN); // aux0 stores the random led index
+    SEGMENT.fill(BLACK); // the on/off test reads pixels back, so start from a known state
     SEGENV.aux1 = 0;
-  }
-
-  if (SEGENV.aux1 & 0x8000) {
-    // paused between pixels
-    if (strip.now - SEGENV.step >= pauseMs) SEGENV.aux1 = 0; // pause over, start next fade-in
-    return;
-  }
-
-  unsigned progress = SEGENV.aux1;
-  uint8_t level = (progress < 256) ? progress : (510 - progress); // 0 -> 255 -> 0 triangle wave
-
-  uint32_t color = SEGMENT.color_from_palette(SEGENV.aux0, false, PALETTE_SOLID_WRAP, 0);
-  SEGMENT.setPixelColor(SEGENV.aux0, color_fade(color, level));
-
-  progress += fadeStep;
-  if (progress >= 510) {
-    // cycle complete: blank the pixel, pick the next one, start pausing
-    SEGMENT.setPixelColor(SEGENV.aux0, BLACK);
-    SEGENV.aux0 = hw_random16(SEGLEN);
     SEGENV.step = strip.now;
-    SEGENV.aux1 = 0x8000;
+  }
+
+  unsigned stepsLeft = SEGENV.aux1 & 0x7FFF;
+
+  if (stepsLeft == 0)
+  { // idle: sit out the pause, then toggle a new pixel whichever way it isn't
+    if (strip.now - SEGENV.step < pauseMs)
+      return;
+    SEGENV.aux0 = hw_random16(SEGLEN);
+    SEGENV.aux1 = (SEGMENT.getPixelColor(SEGENV.aux0) == 0 ? 0x8000 : 0) | fadeCycles;
+    SEGENV.step = strip.now;
     return;
   }
-  SEGENV.aux1 = progress;
-}
-static const char _data_FX_MODE_RANDOM_PIXEL[] PROGMEM = "Random Pixel@Fade speed,Pause length;!,!;!";
 
+  if (strip.now - SEGENV.step < fadeStepMs)
+    return;
+  SEGENV.step = strip.now;
+
+  stepsLeft--;
+  if (SEGENV.aux1 & 0x8000)
+  {
+    SEGMENT.blendPixelColor(SEGENV.aux0, SEGMENT.color_from_palette(acc >> 16, false, true, 0), fadeStepsOn[stepsLeft]);
+    if (stepsLeft == 0)
+    {
+      // advance only once the fade is done, so the target color holds still across all 12 steps.
+      // Quadratic slider (0 = hold); /SEGLEN keeps the visible color spread constant across devices.
+      uint32_t cs = SEGMENT.intensity;
+      if (cs)
+      {
+        uint32_t advance = ((cs * cs) << 10) / SEGLEN;
+        acc += advance ? advance : 1; // floor at 1 so a nonzero slider never fully stalls
+      }
+    }
+  }
+  else
+  {
+    SEGMENT.blendPixelColor(SEGENV.aux0, BLACK, fadeStepsOff[stepsLeft]);
+  }
+  SEGENV.aux1 = (SEGENV.aux1 & 0x8000) | stepsLeft; // reaching 0 starts the pause next frame
+}
+static const char _data_FX_MODE_COLOR_DRIFT[] PROGMEM = "Color Drift@Toggle rate,Color change speed,Fade speed;!;!;;sx=200,ix=40,c1=128,pal=11,m12=0";
 
 /*
- * Random Pixels: a later (2024-02-29), more developed take on the same idea as Random Pixel above,
- * recovered from an uncommitted stash ("colortwinkles modified"). Adapted from WLED's own
- * mode_colortwinkle(): each LED gets 2 state bits packed into SEGENV.data - fading up and fading down,
- * tracked independently - so several pixels can be mid-fade at once, unlike Random Pixel's
- * one-at-a-time triangle wave. The real difference from colortwinkle itself: here a pixel that finishes
- * fading up HOLDS at full brightness (no bits set) until the spawn loop happens to pick it again and
- * explicitly starts its fade-down, rather than fading back down automatically next frame.
- * First slider (Fade speed) controls fade rate (also scales with strip brightness, matching
- * colortwinkle). Second slider (Spawn speed) controls how often pixels start fading up or down.
+ * Sticky Twinkles: WLED's mode_colortwinkle() with 2 state bits per LED instead of 1, so fading up and
+ * fading down are tracked independently and several pixels can be mid-fade at once. A pixel that
+ * finishes fading up then holds at full brightness until the spawn loop picks it again and starts its
+ * fade-down, rather than fading back automatically. From a 2024-02-29 stash ("colortwinkles modified").
  */
-static void mode_random_pixels(void) {
+static void mode_sticky_twinkles(void)
+{
   unsigned dataSize = (SEGLEN + 3) >> 2; // 2 bits per LED: fading-up flag + fading-down flag
   if (!SEGENV.allocateData(dataSize)) FX_FALLBACK_STATIC;
 
@@ -1371,8 +1395,7 @@ static void mode_random_pixels(void) {
     }
   }
 }
-static const char _data_FX_MODE_RANDOM_PIXELS[] PROGMEM = "Random Pixels@Fade speed,Spawn speed;;!;;m12=0";
-
+static const char _data_FX_MODE_STICKY_TWINKLES[] PROGMEM = "Sticky Twinkles@Fade speed,Spawn speed;;!;;m12=0";
 
 /////////////////////
 //  UserMod Class  //
@@ -1388,8 +1411,8 @@ class UserFxUsermod : public Usermod {
     strip.addEffect(255, &mode_2D_magma, _data_FX_MODE_2D_MAGMA);
     strip.addEffect(255, &mode_ants, _data_FX_MODE_ANTS);
     strip.addEffect(255, &mode_morsecode, _data_FX_MODE_MORSECODE);
-    strip.addEffect(255, &mode_random_pixel, _data_FX_MODE_RANDOM_PIXEL);
-    strip.addEffect(255, &mode_random_pixels, _data_FX_MODE_RANDOM_PIXELS);
+    strip.addEffect(255, &mode_color_drift, _data_FX_MODE_COLOR_DRIFT);
+    strip.addEffect(255, &mode_sticky_twinkles, _data_FX_MODE_STICKY_TWINKLES);
 
     ////////////////////////////////////////
     //  add your effect function(s) here  //
