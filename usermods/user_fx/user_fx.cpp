@@ -1257,6 +1257,145 @@ static void mode_morsecode(void) {
 }
 static const char _data_FX_MODE_MORSECODE[] PROGMEM = "Morse Code@Speed,,,,Color mode,Color by Word,Punctuation,EndOfMessage;;!;1;sx=192,c3=8,o1=1,o2=1";
 
+/*
+ * Color Drift
+ * Toggles one random pixel at a time. Lit pixels accumulate while the palette position advances,
+ * leaving a scattered record of the colors drifted through, so the whole device slowly changes color.
+ * data[0..3]: 32-bit palette-position accumulator (palette index = acc >> 16). The advance per fade-on
+ *             is divided by SEGLEN so the on-device spread of colors is the same at any segment size.
+ * aux0: pixel being toggled, aux1: fade steps left (0 = idle, bit 0x8000 = fading on)
+ * step: strip.now at the last state change, paces both the fade and the pause
+ *
+ * "Color change speed" slider (SEGMENT.intensity) is quadratic; resulting spread (palette steps visible
+ * across the device at once) is constant regardless of segment size:
+ *   0            -> color held
+ *   40 (default) -> ~12 steps  (one color band, slowly drifting)
+ *   64           -> ~32 steps  (gradient of related colors)
+ *   128          -> ~half the palette scattered
+ *   255          -> ~2 palette cycles (confetti)
+ */
+static void mode_color_drift(void)
+{
+  if (SEGLEN < 1) FX_FALLBACK_STATIC;
+  if (!SEGENV.allocateData(sizeof(uint32_t)))
+    FX_FALLBACK_STATIC;
+  uint32_t &acc = *reinterpret_cast<uint32_t*>(SEGENV.data);
+
+  constexpr unsigned fadeCycles = 12;
+  static const uint8_t fadeStepsOn[fadeCycles] = {255, 96, 96, 96, 64, 64, 32, 32, 16, 16, 16, 16};
+  static const uint8_t fadeStepsOff[fadeCycles] = {255, 96, 96, 96, 96, 96, 64, 64, 64, 64, 64, 64};
+
+  const unsigned pauseMs = (255 - SEGMENT.speed) * 4;      // 0..1020ms between pixels
+  const unsigned fadeStepMs = (255 - SEGMENT.custom1) / 8; // 0..31ms per fade step
+
+  if (SEGENV.call == 0) {
+    SEGMENT.fill(BLACK); // the on/off test reads pixels back, so start from a known state
+    SEGENV.aux1 = 0;
+    SEGENV.step = strip.now;
+  }
+
+  unsigned stepsLeft = SEGENV.aux1 & 0x7FFF;
+
+  if (stepsLeft == 0)
+  { // idle: sit out the pause, then toggle a new pixel whichever way it isn't
+    if (strip.now - SEGENV.step < pauseMs)
+      return;
+    SEGENV.aux0 = hw_random16(SEGLEN);
+    SEGENV.aux1 = (SEGMENT.getPixelColor(SEGENV.aux0) == 0 ? 0x8000 : 0) | fadeCycles;
+    SEGENV.step = strip.now;
+    return;
+  }
+
+  if (strip.now - SEGENV.step < fadeStepMs)
+    return;
+  SEGENV.step = strip.now;
+
+  stepsLeft--;
+  if (SEGENV.aux1 & 0x8000)
+  {
+    SEGMENT.blendPixelColor(SEGENV.aux0, SEGMENT.color_from_palette(acc >> 16, false, true, 0), fadeStepsOn[stepsLeft]);
+    if (stepsLeft == 0)
+    {
+      // advance only once the fade is done, so the target color holds still across all 12 steps.
+      // Quadratic slider (0 = hold); /SEGLEN keeps the visible color spread constant across devices.
+      uint32_t cs = SEGMENT.intensity;
+      if (cs)
+      {
+        uint32_t advance = ((cs * cs) << 10) / SEGLEN;
+        acc += advance ? advance : 1; // floor at 1 so a nonzero slider never fully stalls
+      }
+    }
+  }
+  else
+  {
+    SEGMENT.blendPixelColor(SEGENV.aux0, BLACK, fadeStepsOff[stepsLeft]);
+  }
+  SEGENV.aux1 = (SEGENV.aux1 & 0x8000) | stepsLeft; // reaching 0 starts the pause next frame
+}
+static const char _data_FX_MODE_COLOR_DRIFT[] PROGMEM = "Color Drift@Toggle rate,Color change speed,Fade speed;!;!;;sx=200,ix=40,c1=128,pal=11,m12=0";
+
+/*
+ * Sticky Twinkles: WLED's mode_colortwinkle() with 2 state bits per LED instead of 1, so fading up and
+ * fading down are tracked independently and several pixels can be mid-fade at once. A pixel that
+ * finishes fading up then holds at full brightness until the spawn loop picks it again and starts its
+ * fade-down, rather than fading back automatically. From a 2024-02-29 stash ("colortwinkles modified").
+ */
+static void mode_sticky_twinkles(void)
+{
+  unsigned dataSize = (SEGLEN + 3) >> 2; // 2 bits per LED: fading-up flag + fading-down flag
+  if (!SEGENV.allocateData(dataSize)) FX_FALLBACK_STATIC;
+
+  if (strip.now - SEGENV.step < FRAMETIME_FIXED) return; // limit update rate, like colortwinkle
+  SEGENV.step = strip.now;
+
+  uint8_t fadeUpAmount   = strip.getBrightness() > 28 ? 8 + (SEGMENT.speed >> 2) : 68 - strip.getBrightness();
+  uint8_t fadeDownAmount = strip.getBrightness() > 28 ? 8 + (SEGMENT.speed >> 3) : 68 - strip.getBrightness();
+
+  for (unsigned i = 0; i < SEGLEN; i++) {
+    CRGBW cur = SEGMENT.getPixelColor(i);
+    unsigned index = i >> 2;
+    uint8_t bitNum = (i & 0x03) * 2;
+    bool isFadeUp   = bitRead(SEGENV.data[index], bitNum);
+    bool isFadeDown = bitRead(SEGENV.data[index], bitNum + 1);
+
+    if (isFadeUp) {
+      CRGBW incrementalColor = color_fade(cur, fadeUpAmount, true);
+      CRGBW col = color_add(cur, incrementalColor);
+      if (col.r == 255 || col.g == 255 || col.b == 255) {
+        bitWrite(SEGENV.data[index], bitNum, false); // done fading up, now holds at full brightness
+      }
+      if (col == cur) col = color_add(col, col); // fix "stuck" pixels
+      SEGMENT.setPixelColor(i, col);
+    } else if (isFadeDown) {
+      CRGBW col = color_fade(cur, 255 - fadeDownAmount, false);
+      SEGMENT.setPixelColor(i, col);
+      if (col == 0) bitWrite(SEGENV.data[index], bitNum + 1, false); // done fading down
+    }
+    // else: pixel is either off, or holding steady at full brightness - left untouched
+  }
+
+  for (unsigned j = 0; j <= SEGLEN / 50; j++) {
+    if (hw_random8() > SEGMENT.intensity) continue;
+    for (unsigned attempt = 0; attempt < 5; attempt++) { // try a few times to find a candidate pixel
+      unsigned i = hw_random16(SEGLEN);
+      unsigned index = i >> 2;
+      uint8_t bitNum = (i & 0x03) * 2;
+      bool inTransition = SEGENV.data[index] & (0x03 << bitNum);
+      if (inTransition) continue;
+
+      if (SEGMENT.getPixelColor(i) == 0) {
+        bitWrite(SEGENV.data[index], bitNum, true); // start fading up
+        SEGMENT.setPixelColor(i, ColorFromPalette(SEGPALETTE, hw_random8(), gamma8inv(64), NOBLEND));
+      } else {
+        CRGBW col = color_fade(SEGMENT.getPixelColor(i), 255 - fadeDownAmount, false);
+        SEGMENT.setPixelColor(i, col);
+        bitWrite(SEGENV.data[index], bitNum + 1, true); // start fading down
+      }
+      break;
+    }
+  }
+}
+static const char _data_FX_MODE_STICKY_TWINKLES[] PROGMEM = "Sticky Twinkles@Fade speed,Spawn speed;;!;;m12=0";
 
 /////////////////////
 //  UserMod Class  //
@@ -1272,6 +1411,8 @@ class UserFxUsermod : public Usermod {
     strip.addEffect(255, &mode_2D_magma, _data_FX_MODE_2D_MAGMA);
     strip.addEffect(255, &mode_ants, _data_FX_MODE_ANTS);
     strip.addEffect(255, &mode_morsecode, _data_FX_MODE_MORSECODE);
+    strip.addEffect(255, &mode_color_drift, _data_FX_MODE_COLOR_DRIFT);
+    strip.addEffect(255, &mode_sticky_twinkles, _data_FX_MODE_STICKY_TWINKLES);
 
     ////////////////////////////////////////
     //  add your effect function(s) here  //
