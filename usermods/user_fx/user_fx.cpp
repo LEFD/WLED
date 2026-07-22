@@ -1258,6 +1258,54 @@ static void mode_morsecode(void) {
 static const char _data_FX_MODE_MORSECODE[] PROGMEM = "Morse Code@Speed,,,,Color mode,Color by Word,Punctuation,EndOfMessage;;!;1;sx=192,c3=8,o1=1,o2=1";
 
 
+/*
+ * Random Pixel: picks a random unlit pixel, fades it in, holds, fades it back out, then pauses and repeats.
+ * Recreated from an original 2021 sketch that patched core FX.cpp/FX.h directly and only partly worked;
+ * the three hardcoded color variants (solid/rainbow/palette) it had are replaced by one call to
+ * SEGMENT.color_from_palette(), since the palette picker already covers all three.
+ * SEGENV.aux0: index of the pixel currently animating
+ * SEGENV.aux1: fade progress 0-510 (0->255 fade in, 255->510 fade out); bit 0x8000 marks the pause between pixels
+ * SEGENV.step: timestamp the current pause phase started, so pausing is independent of frame rate
+ * Speed slider:     fade speed
+ * Intensity slider: pause length between pixels
+ */
+static void mode_random_pixel(void) {
+  if (SEGLEN < 1) FX_FALLBACK_STATIC;
+
+  const unsigned fadeStep = 8 + (SEGMENT.speed >> 2);                 // higher speed = bigger steps = faster fade
+  const unsigned pauseMs  = 40 + ((255 - SEGMENT.intensity) << 3);    // higher intensity = shorter pause
+
+  if (SEGENV.call == 0) {
+    SEGENV.aux0 = hw_random16(SEGLEN); // aux0 stores the random led index
+    SEGENV.aux1 = 0;
+  }
+
+  if (SEGENV.aux1 & 0x8000) {
+    // paused between pixels
+    if (strip.now - SEGENV.step >= pauseMs) SEGENV.aux1 = 0; // pause over, start next fade-in
+    return;
+  }
+
+  unsigned progress = SEGENV.aux1;
+  uint8_t level = (progress < 256) ? progress : (510 - progress); // 0 -> 255 -> 0 triangle wave
+
+  uint32_t color = SEGMENT.color_from_palette(SEGENV.aux0, false, PALETTE_SOLID_WRAP, 0);
+  SEGMENT.setPixelColor(SEGENV.aux0, color_fade(color, level));
+
+  progress += fadeStep;
+  if (progress >= 510) {
+    // cycle complete: blank the pixel, pick the next one, start pausing
+    SEGMENT.setPixelColor(SEGENV.aux0, BLACK);
+    SEGENV.aux0 = hw_random16(SEGLEN);
+    SEGENV.step = strip.now;
+    SEGENV.aux1 = 0x8000;
+    return;
+  }
+  SEGENV.aux1 = progress;
+}
+static const char _data_FX_MODE_RANDOM_PIXEL[] PROGMEM = "Random Pixel@Fade speed,Pause length;!,!;!";
+
+
 /////////////////////
 //  UserMod Class  //
 /////////////////////
@@ -1272,6 +1320,7 @@ class UserFxUsermod : public Usermod {
     strip.addEffect(255, &mode_2D_magma, _data_FX_MODE_2D_MAGMA);
     strip.addEffect(255, &mode_ants, _data_FX_MODE_ANTS);
     strip.addEffect(255, &mode_morsecode, _data_FX_MODE_MORSECODE);
+    strip.addEffect(255, &mode_random_pixel, _data_FX_MODE_RANDOM_PIXEL);
 
     ////////////////////////////////////////
     //  add your effect function(s) here  //
