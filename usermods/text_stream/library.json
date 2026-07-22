@@ -1,0 +1,4 @@
+{
+  "name": "text_stream",
+  "build": { "libArchive": false }
+}
